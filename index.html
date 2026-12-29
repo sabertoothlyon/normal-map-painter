@@ -1,0 +1,141 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Normal Map Painter</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@600;800&family=Rajdhani:wght@500;600;700&family=Share+Tech+Mono&display=swap" rel="stylesheet">
+<style>*{box-sizing:border-box}body{margin:0;font:15px Rajdhani,system-ui;background:#050911;color:#d7f6ff;height:100dvh;display:flex;flex-direction:column;overflow:hidden;background-image:linear-gradient(rgba(0,240,255,.055) 1px,transparent 1px),linear-gradient(90deg,rgba(0,240,255,.055) 1px,transparent 1px);background-size:28px 28px}
+body:after{content:"";position:fixed;inset:0;pointer-events:none;background:repeating-linear-gradient(0deg,rgba(255,255,255,.025) 0 1px,transparent 1px 3px);z-index:9}
+header{display:flex;gap:8px;align-items:center;padding:8px 12px;background:rgba(5,9,17,.92);border-bottom:1px solid rgba(0,240,255,.45)}
+header b{font-family:Orbitron;font-size:14px;letter-spacing:.08em;color:#00f0ff;white-space:nowrap}header span{font-family:"Share Tech Mono";color:#ffaa00;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+main{flex:1;min-height:0;display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:8px}
+.stage{position:relative;min-height:0;background:rgba(0,240,255,.03);border:1px solid rgba(0,240,255,.35);clip-path:polygon(0 0,calc(100% - 16px) 0,100% 16px,100% 100%,16px 100%,0 calc(100% - 16px));display:flex;align-items:center;justify-content:center;overflow:hidden}
+.stage{container-type:size}.stage canvas{width:min(100cqw,100cqh);height:min(100cqw,100cqh);touch-action:none}
+#paint{cursor:crosshair}.tag{position:absolute;left:8px;top:8px;background:rgba(5,9,17,.85);border:1px solid rgba(0,240,255,.5);padding:3px 8px;font-family:"Share Tech Mono";font-size:11px;color:#00f0ff;pointer-events:none;z-index:2}
+.panel{background:rgba(5,9,17,.94);border-top:1px solid rgba(0,240,255,.45);padding:8px 10px calc(8px + env(safe-area-inset-bottom));display:flex;flex-wrap:wrap;gap:7px 11px;align-items:center;max-height:48dvh;overflow:auto}
+label{font-size:13px;color:#8fd8e8;display:flex;align-items:center;gap:5px;font-weight:600}input[type=range]{width:84px;accent-color:#00f0ff}
+select,button{background:#0a1424;color:#d7f6ff;border:1px solid rgba(0,240,255,.5);padding:6px 9px;font:inherit;font-size:13px;clip-path:polygon(0 0,calc(100% - 8px) 0,100% 8px,100% 100%,8px 100%,0 calc(100% - 8px))}
+button{cursor:pointer;font-family:Orbitron;font-size:11px;letter-spacing:.05em}button.primary{background:#00f0ff;color:#050911}button.warn{border-color:#ffaa00;color:#ffaa00}button.on{background:#ffaa00;color:#050911}
+#status{font-family:"Share Tech Mono";font-size:11px;color:#ffaa00;width:100%}
+@media(max-width:640px){main{grid-template-columns:1fr;grid-template-rows:1.25fr 1fr}header span{display:none}}</style></head>
+<body>
+<header><b>NORMAL MAP PAINTER</b><span>PAINT HEIGHT → SOBEL NORMAL // COMPANION TO TEXTURE BAKER</span></header>
+<main>
+<div class="stage"><canvas id="paint" width="512" height="512"></canvas><div class="tag" id="tagL">PAINT · HEIGHT OVER BASE</div></div>
+<div class="stage"><canvas id="lit" width="512" height="512"></canvas><div class="tag" id="tagR">LIT PREVIEW · DRAG LIGHT</div></div>
+</main>
+<div class="panel">
+<label>Photo <input type="file" id="file" accept="image/*"></label>
+<button id="demo">Demo stone</button>
+<label>Brush <select id="brush"><option value="raise">▲ Raise</option><option value="lower">▼ Lower</option><option value="smooth">Smooth</option><option value="flatten">Flatten</option></select></label>
+<label>Size <input type="range" id="bsize" min="6" max="160" value="56"></label>
+<label>Strength <input type="range" id="bstr" min="1" max="100" value="45"></label>
+<label>Normal strength <input type="range" id="nstr" min="1" max="60" value="18"></label>
+<label>View <select id="view"><option value="overlay">Height overlay</option><option value="base">Base color</option><option value="height">Height</option><option value="normal">Normal map</option></select></label>
+<label>Preview <select id="shape"><option value="sphere">Sphere</option><option value="plane">Plane</option></select></label>
+<label><input type="checkbox" id="flipY"> DirectX (flip Y)</label>
+<button id="fromPhoto">Height from photo</button>
+<button id="clear">Clear height</button>
+<button id="expN" class="primary">⬇ Normal PNG</button>
+<button id="expH" class="warn">⬇ Height PNG</button>
+<div id="status">Paint bumps on the left. Right side lights them live.</div>
+</div>
+<script>
+"use strict";
+const $=id=>document.getElementById(id),S=512;
+let height=new Float32Array(S*S).fill(.5),base=null,normalImg=null,light={x:.35,y:-.45},painting=false,last=null;
+const paint=$("paint"),lit=$("lit"),pctx=paint.getContext("2d"),lctx=lit.getContext("2d");
+function makeDemo(){ // procedural stone blocks as base color
+ const c=document.createElement("canvas");c.width=c.height=S;const x=c.getContext("2d");
+ x.fillStyle="#3a4149";x.fillRect(0,0,S,S);
+ for(let row=0;row<6;row++)for(let col=-1;col<4;col++){const bx=col*150+(row%2)*75,by=row*88;
+  const g=x.createLinearGradient(bx,by,bx,by+80),t=95+Math.random()*45;
+  g.addColorStop(0,`rgb(${t+25},${t+28},${t+30})`);g.addColorStop(1,`rgb(${t-25},${t-22},${t-18})`);
+  x.fillStyle=g;x.beginPath();x.roundRect(bx+5,by+5,140,78,12);x.fill();
+  for(let i=0;i<260;i++){x.fillStyle=`rgba(${Math.random()<.5?0:255},255,255,${Math.random()*.07})`;
+   x.fillRect(bx+8+Math.random()*134,by+8+Math.random()*72,2,2)}}
+ base=c;seedFromBase(.55);status("Demo stone loaded — height seeded from luminance. Paint to add bumps.")}
+function basePixels(){const c=document.createElement("canvas");c.width=c.height=S;const x=c.getContext("2d");
+ if(base)x.drawImage(base,0,0,S,S);else{x.fillStyle="#667";x.fillRect(0,0,S,S)}return x.getImageData(0,0,S,S)}
+function seedFromBase(amt){const d=basePixels().data;for(let i=0;i<S*S;i++){const lum=(d[i*4]*.299+d[i*4+1]*.587+d[i*4+2]*.114)/255;
+ height[i]=.5+(lum-.5)*amt}render()}
+function computeNormal(){const str=+$("nstr").value/10,flip=$("flipY").checked?-1:1;
+ const img=pctx.createImageData(S,S),d=img.data,H=(x,y)=>height[((y+S)%S)*S+((x+S)%S)]; // wrap = tileable
+ for(let y=0;y<S;y++)for(let x=0;x<S;x++){
+  const dx=(H(x+1,y-1)+2*H(x+1,y)+H(x+1,y+1))-(H(x-1,y-1)+2*H(x-1,y)+H(x-1,y+1));
+  const dy=(H(x-1,y+1)+2*H(x,y+1)+H(x+1,y+1))-(H(x-1,y-1)+2*H(x,y-1)+H(x+1,y-1));
+  let nx=-dx*str,ny=dy*str*flip,nz=1;const l=Math.hypot(nx,ny,nz),o=(y*S+x)*4;
+  d[o]=(nx/l*.5+.5)*255;d[o+1]=(ny/l*.5+.5)*255;d[o+2]=(nz/l*.5+.5)*255;d[o+3]=255}
+ normalImg=img;return img}
+function render(){
+ const view=$("view").value,nrm=computeNormal();
+ if(view==="normal")pctx.putImageData(nrm,0,0);
+ else if(view==="height"){const img=pctx.createImageData(S,S);for(let i=0;i<S*S;i++){const v=height[i]*255;img.data.set([v,v,v,255],i*4)}pctx.putImageData(img,0,0)}
+ else{const bp=basePixels();if(view==="overlay")for(let i=0;i<S*S;i++){const t=(height[i]-.5)*1.6,o=i*4;
+   if(t>0){bp.data[o]+= (0-bp.data[o])*t*.55;bp.data[o+1]+=(240-bp.data[o+1])*t*.55;bp.data[o+2]+=(255-bp.data[o+2])*t*.55}
+   else{bp.data[o]+=(255-bp.data[o])*-t*.55;bp.data[o+1]+=(170-bp.data[o+1])*-t*.55;bp.data[o+2]+=(0-bp.data[o+2])*-t*.55}}
+  pctx.putImageData(bp,0,0)}
+ $("tagL").textContent="PAINT · "+view.toUpperCase();
+ renderLit(nrm);
+}
+function renderLit(nrm){
+ const bp=basePixels().data,nd=nrm.data,img=lctx.createImageData(S,S),d=img.data,sphere=$("shape").value==="sphere";
+ let lx=light.x,ly=light.y,lz=.8;const ll=Math.hypot(lx,ly,lz);lx/=ll;ly/=ll;lz/=ll;
+ for(let y=0;y<S;y++)for(let x=0;x<S;x++){const o=(y*S+x)*4;let u=x,v=y,shade=1,snx=0,sny=0,snz=1;
+  if(sphere){const nx=(x/S-.5)*2,ny=(y/S-.5)*2,r2=nx*nx+ny*ny;
+   if(r2>1){d[o]=5;d[o+1]=9;d[o+2]=17;d[o+3]=255;continue}
+   snx=nx;sny=ny;snz=Math.sqrt(1-r2);u=Math.floor((nx*.5+.5)*(S-1));v=Math.floor((ny*.5+.5)*(S-1))}
+  const no=(v*S+u)*4;let tx=nd[no]/127.5-1,ty=-(nd[no+1]/127.5-1),tz=nd[no+2]/127.5-1;
+  // tangent frame: T=(1,0,0)ish projected, B=cross(N,T) — good enough for preview
+  let Tx=1-snx*snx,Ty=-snx*sny,Tz=-snx*snz;const tl=Math.hypot(Tx,Ty,Tz)||1;Tx/=tl;Ty/=tl;Tz/=tl;
+  const Bx=sny*Tz-snz*Ty,By=snz*Tx-snx*Tz,Bz=snx*Ty-sny*Tx;
+  let nx=Tx*tx+Bx*ty+snx*tz,ny=Ty*tx+By*ty+sny*tz,nz=Tz*tx+Bz*ty+snz*tz;
+  const nl=Math.hypot(nx,ny,nz)||1;nx/=nl;ny/=nl;nz/=nl;
+  const diff=Math.max(0,nx*lx+ny*ly+nz*lz),spec=Math.pow(Math.max(0,nz*.6+diff*.4),24)*.35;
+  shade=.18+diff*.95;
+  d[o]=Math.min(255,bp[no]*shade+spec*255);d[o+1]=Math.min(255,bp[no+1]*shade+spec*255);d[o+2]=Math.min(255,bp[no+2]*shade+spec*255);d[o+3]=255}
+ lctx.putImageData(img,0,0);
+ // light marker
+ lctx.fillStyle="#ffaa00";lctx.beginPath();lctx.arc((light.x*.5+.5)*S,(light.y*.5+.5)*S,7,0,7);lctx.fill();
+}
+function stamp(cx,cy){const r=+$("bsize").value/2,str=+$("bstr").value/100*.06,mode=$("brush").value;
+ const x0=Math.max(0,cx-r|0),x1=Math.min(S-1,cx+r),y0=Math.max(0,cy-r|0),y1=Math.min(S-1,cy+r);
+ const snap=mode==="smooth"?Float32Array.from(height):null;
+ for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){const dist=Math.hypot(x-cx,y-cy)/r;if(dist>1)continue;
+  const fall=Math.cos(dist*Math.PI/2)**2,i=y*S+x;
+  if(mode==="raise")height[i]=Math.min(1,height[i]+str*fall);
+  else if(mode==="lower")height[i]=Math.max(0,height[i]-str*fall);
+  else if(mode==="flatten")height[i]+=(.5-height[i])*Math.min(1,str*4)*fall;
+  else{let sum=0,n=0;for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){const xx=Math.min(S-1,Math.max(0,x+dx)),yy=Math.min(S-1,Math.max(0,y+dy));sum+=snap[yy*S+xx];n++}
+   height[i]+=(sum/n-height[i])*Math.min(1,str*5)*fall}}}
+function toLocal(ev,cv){const r=cv.getBoundingClientRect();return[(ev.clientX-r.left)/r.width*S,(ev.clientY-r.top)/r.height*S]}
+paint.addEventListener("pointerdown",ev=>{painting=true;paint.setPointerCapture(ev.pointerId);last=toLocal(ev,paint);stamp(...last);render()});
+paint.addEventListener("pointermove",ev=>{if(!painting)return;const p=toLocal(ev,paint),steps=Math.max(1,Math.hypot(p[0]-last[0],p[1]-last[1])/6|0);
+ for(let i=1;i<=steps;i++)stamp(last[0]+(p[0]-last[0])*i/steps,last[1]+(p[1]-last[1])*i/steps);last=p;render()});
+paint.addEventListener("pointerup",()=>painting=false);
+let lightDrag=false;
+lit.addEventListener("pointerdown",ev=>{lightDrag=true;lit.setPointerCapture(ev.pointerId);moveLight(ev)});
+lit.addEventListener("pointermove",ev=>lightDrag&&moveLight(ev));lit.addEventListener("pointerup",()=>lightDrag=false);
+function moveLight(ev){const[x,y]=toLocal(ev,lit);light.x=x/S*2-1;light.y=y/S*2-1;render()}
+function status(s){$("status").textContent=s}
+function download(blob,fn){const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=fn;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),4000)}
+function exportCanvas(img){const c=document.createElement("canvas");c.width=c.height=S;c.getContext("2d").putImageData(img,0,0);return c}
+$("expN").onclick=()=>exportCanvas(computeNormal()).toBlob(b=>{download(b,"normal-map.png");status(`Exported normal-map.png ${S}×${S}, ${$("flipY").checked?"DirectX":"OpenGL"} Y.`)});
+$("expH").onclick=()=>{const img=pctx.createImageData(S,S);for(let i=0;i<S*S;i++){const v=height[i]*255;img.data.set([v,v,v,255],i*4)}
+ exportCanvas(img).toBlob(b=>download(b,"height-map.png"))};
+$("demo").onclick=makeDemo;
+$("fromPhoto").onclick=()=>{seedFromBase(.8);status("Height reseeded from photo luminance.")};
+$("clear").onclick=()=>{height.fill(.5);render();status("Height cleared to flat.")};
+["view","shape"].forEach(id=>$(id).onchange=render);$("nstr").oninput=render;$("flipY").onchange=render;
+$("file").onchange=e=>{const f=e.target.files[0];if(!f)return;const img=new Image();
+ img.onload=()=>{const c=document.createElement("canvas");c.width=c.height=S;const x=c.getContext("2d");
+  const sc=Math.max(S/img.width,S/img.height);x.drawImage(img,(S-img.width*sc)/2,(S-img.height*sc)/2,img.width*sc,img.height*sc);
+  base=c;seedFromBase(.55);status(`Loaded ${f.name} as base color; height seeded from luminance. Paint away.`)};
+ img.src=URL.createObjectURL(f)};
+makeDemo();
+window.__test=()=>{height.fill(.5);const before=height[256*S+256];
+ $("brush").value="raise";for(let i=0;i<12;i++)stamp(256,256);
+ const raised=height[256*S+256];$("brush").value="lower";for(let i=0;i<6;i++)stamp(150,150);
+ const lowered=height[150*S+150];$("brush").value="smooth";stamp(256,256);render();
+ const n=computeNormal().data;let variance=0,mean=0;for(let i=0;i<S*S;i+=97)mean+=n[i*4];mean/=(S*S/97|0);
+ for(let i=0;i<S*S;i+=97)variance+=(n[i*4]-mean)**2;
+ const litPx=lctx.getImageData(0,0,S,S).data;let litSum=0;for(let i=0;i<litPx.length;i+=401)litSum+=litPx[i];
+ return{before,raised:+raised.toFixed(3),lowered:+lowered.toFixed(3),normalVariance:Math.round(variance),litSum,
+  ok:raised>before+.15&&lowered<.5&&variance>100&&litSum>1000}};
+</script></body></html>
